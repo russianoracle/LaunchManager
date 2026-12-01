@@ -82,9 +82,13 @@ final class AgentStore: ObservableObject {
     func refresh() {
         bumpStatusGeneration()
         let (scanned, invalid) = plistService.scanAll()
+        let external = plistService.scanLoadedOutsideStandardDirectories(
+            launchctl: launchctlService,
+            excluding: Set(scanned.map(\.label))
+        )
         let statuses = (try? launchctlService.listAll()) ?? [:]
         let disabledLabels = fetchDisabledLabels()
-        items = scanned.map { item in
+        items = (scanned + external).map { item in
             var copy = item
             if let s = statuses[item.label] {
                 copy.isLoaded     = true

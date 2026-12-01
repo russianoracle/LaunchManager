@@ -63,6 +63,46 @@ struct PlistService {
         return (items, invalid)
     }
 
+    /// Services that are loaded in launchd but whose plist lives outside the standard
+    /// launchd directories (app-managed plists under `Application Support`, `/System/Library`,
+    /// etc.). There is no fixed folder to scan for these: launchd is the only source.
+    /// Apple's own services and labels in `excluding` are skipped.
+    func scanLoadedOutsideStandardDirectories(
+        launchctl: LaunchctlService,
+        excluding knownLabels: Set<String>
+    ) -> [LaunchItem] {
+        var items: [LaunchItem] = []
+        var seen = knownLabels
+        let standardDirectories = Set(
+            LaunchItem.Scope.allCases.flatMap { scope -> [URL] in
+                [scopeDirectoryOverrides[scope], scope.directoryURL].compactMap { $0 }
+            }.map { $0.standardizedFileURL.path }
+        )
+        let domains: [(domain: String, scope: LaunchItem.Scope)] = [
+            ("gui/\(getuid())", .userAgent),
+            ("system", .systemDaemon),
+        ]
+        for (domain, scope) in domains {
+            guard let loaded = try? launchctl.serviceLabels(domain: domain) else { continue }
+            let candidates = loaded.filter { label in
+                !seen.contains(label)
+                    && !label.hasPrefix("com.apple.")
+                    && !label.hasPrefix("application.com.apple.")
+            }
+            for (label, path) in launchctl.plistPaths(domain: domain, labels: candidates) {
+                guard !seen.contains(label), path.hasSuffix(".plist") else { continue }
+                let url = URL(fileURLWithPath: path)
+                let directory = url.deletingLastPathComponent().standardizedFileURL.path
+                guard !standardDirectories.contains(directory),
+                      let item = parsePlist(at: url, scope: scope),
+                      item.label == label else { continue }
+                seen.insert(label)
+                items.append(item)
+            }
+        }
+        return items.sorted { $0.label < $1.label }
+    }
+
     func scanDirectory(_ dir: URL, scope: LaunchItem.Scope) -> (items: [LaunchItem], invalid: [InvalidPlist]) {
         var items: [LaunchItem] = []
         var invalid: [InvalidPlist] = []

@@ -24,9 +24,14 @@ struct DefaultShellRunner: ShellRunner {
         process.standardOutput = outPipe
         process.standardError = errPipe
         try process.run()
-        process.waitUntilExit()
+        // Drain both pipes before waiting: a child writing more than the pipe buffer
+        // (64 KB, e.g. `launchctl print gui/<uid>`) blocks until the pipes are read.
+        let stderrQueue = DispatchQueue(label: "ShellRunner.stderr")
+        var errData = Data()
+        stderrQueue.async { errData = errPipe.fileHandleForReading.readDataToEndOfFile() }
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        stderrQueue.sync { }
         let out = String(data: outData, encoding: .utf8)
             ?? String(decoding: outData, as: UTF8.self)
         let err = String(data: errData, encoding: .utf8)

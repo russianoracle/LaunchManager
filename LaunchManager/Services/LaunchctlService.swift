@@ -33,6 +33,57 @@ struct LaunchctlService {
         return result
     }
 
+    // MARK: - Loaded service discovery
+
+    /// Labels of every service currently loaded in a launchd domain (`launchctl print <domain>`).
+    func serviceLabels(domain: String) throws -> [String] {
+        let output = try shell.run("/bin/launchctl", arguments: ["print", domain])
+        return Self.parseServiceLabels(output)
+    }
+
+    static func parseServiceLabels(_ output: String) -> [String] {
+        var labels: [String] = []
+        var inServices = false
+        for line in output.components(separatedBy: "\n") {
+            if !inServices {
+                if line.trimmingCharacters(in: .whitespaces) == "services = {" { inServices = true }
+                continue
+            }
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("}") { break }
+            // "<pid>\t<exit>\t<label>" for running services, "<tab>\t<label>" for idle ones.
+            guard let label = line.components(separatedBy: "\t").last?
+                    .trimmingCharacters(in: .whitespaces), !label.isEmpty else { continue }
+            labels.append(label)
+        }
+        return labels
+    }
+
+    /// Plist path launchd recorded for each loaded service (`launchctl print <domain>/<label>`).
+    /// One shell loop instead of one process per label; services without a plist path on disk
+    /// (e.g. `application.*` login items submitted by runningboardd) are omitted.
+    func plistPaths(domain: String, labels: [String]) -> [String: String] {
+        guard !labels.isEmpty else { return [:] }
+        let script = """
+        tab=$(printf '\\t')
+        for label in "$@"; do
+            path=$(/bin/launchctl print '\(domain)'/"$label" 2>/dev/null \\
+                | /usr/bin/awk -v t="$tab" 'index($0, t "path = ") == 1 { print substr($0, length(t "path = ") + 1) }')
+            [ -n "$path" ] && printf '%s\\t%s\\n' "$label" "$path"
+        done
+        """
+        guard let output = try? shell.run("/bin/sh", arguments: ["-c", script, "launchmanager"] + labels)
+        else { return [:] }
+
+        var result: [String: String] = [:]
+        for line in output.components(separatedBy: "\n") {
+            guard let tab = line.firstIndex(of: "\t") else { continue }
+            let label = String(line[..<tab])
+            let path = String(line[line.index(after: tab)...])
+            if !label.isEmpty, !path.isEmpty { result[label] = path }
+        }
+        return result
+    }
+
     // MARK: - Bootstrap / Bootout
 
     func bootstrap(_ url: URL, scope: LaunchItem.Scope) throws {
